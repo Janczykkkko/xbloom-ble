@@ -97,7 +97,8 @@ class RecipeStore:
                 name = (yaml.safe_load(path.read_text()) or {}).get("name", "")
             except Exception:
                 pass
-            return RecipeEntry(path=path, name=name or path.stem, recipe=None, error=str(exc))
+            return RecipeEntry(path=path, name=name or path.stem, recipe=None, error=str(exc),
+                               generated=generated_header(path))
 
     def load(self, path: str | Path) -> Recipe:
         return Recipe.from_dict(yaml.safe_load(Path(path).read_text()) or {})

@@ -959,6 +959,21 @@ def test_journey_edit_generated_recipe_is_refused(generated_store, tmp_path):
     assert (tmp_path / "gen.yaml").read_text() == before
 
 
+def test_journey_edit_broken_generated_recipe_is_refused(tmp_path):
+    """A generated file that fails validation is still generated: e must not open the
+    editor on it (saving from there would overwrite the file)."""
+    (tmp_path / "gen.yaml").write_text(GENERATED_HEADER + BROKEN_RECIPE)
+    before = (tmp_path / "gen.yaml").read_text()
+
+    async def s(app, pilot):
+        await pilot.press("e")
+        await pilot.pause(0.2)
+        return isinstance(app.screen, EditorScreen), app._last_message
+    opened, msg = drive(RecipeStore(tmp_path), s)
+    assert not opened and "GENERATED" in msg
+    assert (tmp_path / "gen.yaml").read_text() == before
+
+
 def test_store_refuses_to_overwrite_generated_file(generated_store, tmp_path):
     """The store itself refuses too — so an import or a new recipe whose name slugs to a
     generated file can't clobber it either. A hand-written file still saves."""
