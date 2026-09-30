@@ -26,9 +26,14 @@ The library is developed and tested on **Linux (BlueZ)**. `bleak` also supports 
 - [x] **`xbloom doctor`** — checks config, dirs, deps, token perms (and `--scan` the machine).
 - [ ] **Seed recipes** on first run — bundle a few starters, and/or offer "import from your
       xBloom app account" (the cloud client already exists).
-- [ ] **Textual first-run wizard** — auto-offer `init` from the TUI when no config exists on a TTY
-      (today `init` is CLI-only; the TUI runs zero-config). Friendly empty state ("`n` to create,
-      `i` to import").
+- [x] **First-run offer** — `xbloom tui` offers to run `init` when no config exists on a TTY
+      (a terminal prompt before the UI starts; never without a TTY; *no* is remembered).
+- [ ] **Textual first-run wizard** — the same steps as in-app screens instead of the terminal
+      prompt. Friendly empty state ("`n` to create, `i` to import").
+- [x] **`xbloom cloud logout`** — deletes the cached token (and the pre-2.2 legacy copy).
+- [x] **TUI cloud push** — `U`, confirm-gated: Push / Push + prune, `AUTO …` recipes only.
+- [x] **Generated-recipe guard** — a `# GENERATED … DO NOT EDIT` file is refused for edit and
+      never overwritten by the store.
 - [ ] **Polish the recipe editor** — the grid layout is cramped/rough (misaligned labels,
       tiny per-pour cells); make it a cleaner, more legible form.
 

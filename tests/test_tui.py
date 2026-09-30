@@ -823,6 +823,155 @@ def test_journey_import_saves_recipe(store, monkeypatch):
     assert "Imported From Cloud" in drive(store, s)
 
 
+# ── cloud push (the app account) ────────────────────────────────────
+class _FakeAccount:
+    """A fake xBloom cloud account behind ``XBloomCloud._post`` — no network.
+
+    ``encrypt_form`` is swapped for plain JSON so the fake can read each request and keep
+    a real account list, which the REAL ``sync_recipe``/``prune_managed`` then act on.
+    """
+
+    def __init__(self, items):
+        self.items = [dict(i) for i in items]
+        self.calls = []
+        self._next = 100
+
+    def post(self, _client, endpoint, body, *, encrypted):
+        import json
+        form = json.loads(body) if encrypted else body
+        self.calls.append(endpoint)
+        if endpoint.startswith("tuMyTeaRecipeCreated"):
+            return {"result": "success", "list": [dict(i) for i in self.items]}
+        if endpoint.startswith("tuRecipeAdd"):
+            self._next += 1
+            self.items.append({"tableId": self._next, "theName": form["theName"]})
+            return {"result": "success", "tableId": self._next}
+        if endpoint.startswith("tuRecipeUpdate"):
+            return {"result": "success", "tableId": form["tableId"]}
+        if endpoint.startswith("tuRecipeDelete"):
+            self.items = [i for i in self.items if i["tableId"] != form["tableId"]]
+            return {"result": "success"}
+        raise AssertionError(f"unexpected endpoint {endpoint}")
+
+    def names(self):
+        return {i["theName"] for i in self.items}
+
+
+@pytest.fixture
+def fake_cloud(monkeypatch, tmp_path):
+    """Logged-in fake account: one hand-made recipe, one AUTO recipe we still have
+    locally, and one stale AUTO recipe that a mirror push should delete."""
+    import json
+
+    from xbloom_ble import cloud as cloudmod
+    auth = tmp_path / "cloud-auth.json"
+    auth.write_text(json.dumps({"member_id": 7, "token": "tok"}))
+    monkeypatch.setenv("XBLOOM_CLOUD_AUTH", str(auth))
+    monkeypatch.setattr(cloudmod, "LEGACY_AUTH_PATH", tmp_path / "legacy.json")
+    monkeypatch.setattr(cloudmod, "encrypt_form", lambda form: json.dumps(form))
+    acct = _FakeAccount([
+        {"tableId": 1, "theName": "Hand Made"},
+        {"tableId": 2, "theName": "AUTO Test Filter"},
+        {"tableId": 3, "theName": "AUTO Stale"},
+    ])
+    monkeypatch.setattr(cloudmod.XBloomCloud, "_post",
+                        lambda self, ep, body, *, encrypted: acct.post(self, ep, body,
+                                                                       encrypted=encrypted))
+    acct.auth = auth
+    return acct
+
+
+async def _cloud_push(app, pilot, key):
+    """Press U, wait for the gate, answer it with ``key``, wait for the worker."""
+    from xbloom_ble.tui.confirm import ConfirmCloudPushScreen
+    await pilot.press("U")
+    for _ in range(40):
+        await pilot.pause(0.02)
+        if isinstance(app.screen, ConfirmCloudPushScreen):
+            break
+    else:
+        raise AssertionError("cloud-push confirm gate did not open")
+    await pilot.press(key)
+    for _ in range(100):
+        await pilot.pause(0.02)
+        if app._last_message.startswith(("cloud push", "not logged in")) or key == "n":
+            break
+    await pilot.pause(0.05)
+    return app._last_message
+
+
+def test_journey_cloud_push_syncs_managed_recipes(store, fake_cloud):
+    """U → confirm 'Push' → every local recipe is created or updated as AUTO <name>.
+    Nothing is deleted, and the hand-made recipe is left alone."""
+    msg = drive(store, lambda app, pilot: _cloud_push(app, pilot, "p"))
+    assert msg == "cloud push: 1 added, 1 updated"
+    assert fake_cloud.names() == {"Hand Made", "AUTO Test Filter", "AUTO Test No-Grind",
+                                  "AUTO Stale"}
+    assert not any(c.startswith("tuRecipeDelete") for c in fake_cloud.calls)
+
+
+def test_journey_cloud_push_mirror_prunes_stale_auto_only(store, fake_cloud):
+    """'Push + prune' also deletes AUTO recipes no longer local — never a hand-made one."""
+    msg = drive(store, lambda app, pilot: _cloud_push(app, pilot, "m"))
+    assert msg == "cloud push: 1 added, 1 updated, 1 removed"
+    assert fake_cloud.names() == {"Hand Made", "AUTO Test Filter", "AUTO Test No-Grind"}
+
+
+def test_journey_cloud_push_cancel_touches_nothing(store, fake_cloud):
+    """The gate is real: cancelling it makes no cloud call at all."""
+    drive(store, lambda app, pilot: _cloud_push(app, pilot, "n"))
+    assert fake_cloud.calls == []
+
+
+def test_journey_cloud_push_needs_login(store, fake_cloud):
+    """With no cached token the push stops and says how to log in — no cloud call."""
+    fake_cloud.auth.unlink()
+    msg = drive(store, lambda app, pilot: _cloud_push(app, pilot, "p"))
+    assert "not logged in" in msg and "xbloom cloud login" in msg
+    assert fake_cloud.calls == []
+
+
+# ── generated-recipe guard ──────────────────────────────────────────
+GENERATED_HEADER = (
+    "# GENERATED from beans.yaml by `make recipes` — DO NOT EDIT.\n"
+    "# To change a recipe, edit beans.yaml and re-run `make recipes`.\n"
+)
+
+
+@pytest.fixture
+def generated_store(tmp_path):
+    (tmp_path / "gen.yaml").write_text(GENERATED_HEADER + FILTER_RECIPE)
+    return RecipeStore(tmp_path)
+
+
+def test_journey_edit_generated_recipe_is_refused(generated_store, tmp_path):
+    """e on a GENERATED … DO NOT EDIT file opens no editor, says why and where the
+    source is, and leaves the file byte-for-byte unchanged."""
+    before = (tmp_path / "gen.yaml").read_text()
+
+    async def s(app, pilot):
+        await pilot.press("e")
+        await pilot.pause(0.2)
+        return isinstance(app.screen, EditorScreen), app._last_message
+    opened, msg = drive(generated_store, s)
+    assert not opened
+    assert "GENERATED" in msg and "edit beans.yaml" in msg
+    assert (tmp_path / "gen.yaml").read_text() == before
+
+
+def test_store_refuses_to_overwrite_generated_file(generated_store, tmp_path):
+    """The store itself refuses too — so an import or a new recipe whose name slugs to a
+    generated file can't clobber it either. A hand-written file still saves."""
+    from xbloom_ble.tui.store import GeneratedRecipeError
+    recipe = generated_store.load(tmp_path / "gen.yaml")
+    with pytest.raises(GeneratedRecipeError, match="GENERATED"):
+        generated_store.save(recipe, tmp_path / "gen.yaml")
+    (tmp_path / "plain.yaml").write_text("# my notes: generated a nice cup\n" + FILTER_RECIPE)
+    generated_store.save(recipe, tmp_path / "plain.yaml")      # no DO NOT EDIT → allowed
+    flags = {e.path.name: e.generated for e in generated_store.list()}
+    assert flags["gen.yaml"] and not flags["plain.yaml"]
+
+
 # ── history (list + detail + telemetry) ─────────────────────────────
 def test_journey_history_records_with_telemetry(store, tmp_path):
     hist = HistoryStore(tmp_path / "h.json")

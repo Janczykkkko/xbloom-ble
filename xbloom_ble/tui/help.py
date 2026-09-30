@@ -28,6 +28,10 @@ _SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
         ("/", "filter the list by name  ·  i  import a recipe from a URL/id"),
         ("1 / 2 / 3", "assign the highlighted recipe to dial slot A / B / C"),
         ("p", "push the three assigned slots to the machine (Auto-Mode presets)"),
+        ("U", "push every recipe to your xBloom APP account as 'AUTO <name>' (asks first; "
+              "'Push + prune' also deletes other AUTO recipes). Needs `xbloom cloud login`."),
+        ("(generated file)", "a recipe whose header says GENERATED … DO NOT EDIT can't be "
+                             "edited here — another tool rebuilds it; change its source"),
     ]),
     ("Brewing — how a brew runs", [
         ("Enter / b", "opens the CONFIRM GATE for the highlighted recipe"),
