@@ -128,9 +128,11 @@ class ConfirmCloudPushScreen(ModalScreen[str]):
     """Gate before writing to the xBloom app account.
 
     Dismisses ``"push"`` (add or update each recipe as ``AUTO <name>``), ``"mirror"``
-    (push, then DELETE every other ``AUTO …`` recipe in the account), or ``None``.
-    Only ``AUTO …`` recipes are ever changed; the account's own recipes are never
-    touched. Cancel has the default focus, so a stray Enter never writes.
+    (push, then DELETE every other ``AUTO …`` recipe in the account), ``"own"`` (add or
+    update each recipe under its OWN name — like ``xbloom cloud sync-all`` — overwriting a
+    same-named recipe in the account), or ``None``. Nothing outside the pushed names is
+    changed, and only ``AUTO …`` recipes are ever deleted. Cancel has the default focus, so a
+    stray Enter never writes.
     """
 
     DEFAULT_CSS = """
@@ -150,6 +152,7 @@ class ConfirmCloudPushScreen(ModalScreen[str]):
         Binding("right,down", "nav_next", show=False),
         Binding("p,y", "push", "push", show=True),
         Binding("m", "mirror", "push + prune", show=True),
+        Binding("o", "own", "own names", show=True),
         Binding("n,escape", "cancel", "cancel", show=True),
     ]
 
@@ -166,6 +169,7 @@ class ConfirmCloudPushScreen(ModalScreen[str]):
                 yield Button("Cancel", variant="default", id="cancel")
                 yield Button("Push", variant="primary", id="push")
                 yield Button("Push + prune", variant="warning", id="mirror")
+                yield Button("Own names", variant="warning", id="own")
 
     def _detail(self) -> Text:
         t = Text()
@@ -181,6 +185,9 @@ class ConfirmCloudPushScreen(ModalScreen[str]):
         t.append(f" also DELETES every other '{self._prefix}…' recipe in the account. ",
                  style="dim")
         t.append("Your own recipes (any other name) are never changed.", style="dim")
+        t.append("\nOwn names", style="bold white")
+        t.append(" pushes each recipe under its own name instead (no prefix), OVERWRITING a "
+                 "recipe of the same name in the account; it deletes nothing.", style="dim")
         t.append("\nUses the unofficial xBloom cloud API.", style="dim italic")
         return t
 
@@ -201,6 +208,9 @@ class ConfirmCloudPushScreen(ModalScreen[str]):
 
     def action_mirror(self) -> None:
         self.dismiss("mirror")
+
+    def action_own(self) -> None:
+        self.dismiss("own")
 
     def action_cancel(self) -> None:
         self.dismiss(None)

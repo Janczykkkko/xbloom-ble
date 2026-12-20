@@ -61,7 +61,8 @@ _SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("Recipes come from a folder", [
         ("--recipes DIR", "the TUI reads one-recipe-per-file YAML from this directory "
-                          "(default ~/.xbloom/recipes). New/edited recipes are saved there."),
+                          "(default: the per-user data folder's recipes/ — `xbloom config show` "
+                          "names it). New/edited recipes are saved there."),
         ("--address / --demo", "point at a machine BLE address (or XBLOOM_ADDRESS); --demo runs "
                                "against a simulator with no hardware"),
     ]),

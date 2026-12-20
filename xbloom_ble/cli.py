@@ -555,7 +555,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s_tui = sub.add_parser("tui", help="launch the interactive terminal UI (default)")
     s_tui.add_argument("--recipes", metavar="DIR",
-                       help="recipe directory (default ~/.xbloom/recipes)")
+                       help="recipe directory (default: the per-user data folder's recipes/; "
+                            "`xbloom config show` names it)")
     s_tui.add_argument("--address", help="machine BLE address (or set XBLOOM_ADDRESS)")
     s_tui.add_argument("--demo", action="store_true",
                        help="run against a simulated machine (no hardware needed)")

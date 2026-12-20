@@ -917,6 +917,17 @@ def test_journey_cloud_push_mirror_prunes_stale_auto_only(store, fake_cloud):
     assert fake_cloud.names() == {"Hand Made", "AUTO Test Filter", "AUTO Test No-Grind"}
 
 
+def test_journey_cloud_push_own_names_overwrites_same_name_and_deletes_nothing(store, fake_cloud):
+    """'Own names' pushes each recipe under its own name (no AUTO prefix), like `cloud sync-all`:
+    a same-named recipe in the account is updated, nothing is ever deleted."""
+    fake_cloud.items.append({"tableId": 4, "theName": "Test Filter"})
+    msg = drive(store, lambda app, pilot: _cloud_push(app, pilot, "o"))
+    assert msg == "cloud push: 1 added, 1 updated"
+    assert fake_cloud.names() == {"Hand Made", "AUTO Test Filter", "AUTO Stale", "Test Filter",
+                                  "Test No-Grind"}
+    assert not any(c.startswith("tuRecipeDelete") for c in fake_cloud.calls)
+
+
 def test_journey_cloud_push_cancel_touches_nothing(store, fake_cloud):
     """The gate is real: cancelling it makes no cloud call at all."""
     drive(store, lambda app, pilot: _cloud_push(app, pilot, "n"))

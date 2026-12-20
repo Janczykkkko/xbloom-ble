@@ -624,15 +624,17 @@ class XBloomApp(App):
         )
 
     def _cloud_push_confirmed(self, mode: str | None, recipes: list) -> None:
-        if mode not in ("push", "mirror"):
+        if mode not in ("push", "mirror", "own"):
             self._log("cloud push cancelled", "yellow")
             return
-        self.run_worker(self._cloud_push(recipes, prune=mode == "mirror"), name="cloud-push")
+        self.run_worker(self._cloud_push(recipes, prune=mode == "mirror", own=mode == "own"),
+                        name="cloud-push")
 
-    async def _cloud_push(self, recipes: list, *, prune: bool) -> None:
+    async def _cloud_push(self, recipes: list, *, prune: bool, own: bool = False) -> None:
         """Sync each recipe as ``AUTO <name>`` (create or update), then optionally delete the
-        ``AUTO …`` recipes no longer in the list. The account's own recipes are never touched —
-        ``sync_recipe``/``prune_managed`` only ever act on the ``AUTO`` prefix."""
+        ``AUTO …`` recipes no longer in the list. With ``own`` each recipe goes under its own name
+        (no prefix), overwriting a same-named recipe — like ``xbloom cloud sync-all``; nothing is
+        deleted. Deletion only ever acts on the ``AUTO`` prefix (``prune_managed``)."""
         try:
             from ..cloud import XBloomCloud
             client = XBloomCloud()
@@ -643,7 +645,10 @@ class XBloomApp(App):
             self._log(f"pushing {len(recipes)} recipe(s) to the xBloom account…", "cyan")
             added = updated = 0
             for r in recipes:
-                _, act = await asyncio.to_thread(client.sync_recipe, r)
+                if own:
+                    _, act = await asyncio.to_thread(client.sync_recipe, r, prefix="")
+                else:
+                    _, act = await asyncio.to_thread(client.sync_recipe, r)
                 added += act == "added"
                 updated += act == "updated"
             removed: list[str] = []
