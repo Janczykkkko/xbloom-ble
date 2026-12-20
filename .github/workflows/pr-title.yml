@@ -3,9 +3,14 @@ name: PR Title
 # Every PR title must be a valid Conventional Commit (feat:, fix:, docs:, …),
 # because merges are squashed and the PR title becomes the commit that drives
 # semantic-release. See CONTRIBUTING.md.
+#
+# `pull_request`, not `pull_request_target`: GitHub blocks `pull_request_target` in
+# public repos by default since 2 Dec 2026 (the run ends in startup_failure, so this
+# required check never reports and every PR stays blocked). The check only reads the
+# PR title, so the read-only token `pull_request` gives fork PRs is enough.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
