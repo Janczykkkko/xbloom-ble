@@ -232,7 +232,12 @@ xbloom tui --recipes ./recipes            # or just: xbloom
 - **Recipes** tab — a table of your recipe files with a detail sidebar (dose,
   ratio, grind, water, per-pour schedule, notes) that follows the cursor. Create
   and edit recipes in a validated form (`n` / `e`), assign the dial slots
-  (`1`/`2`/`3`) and push them (`p`).
+  (`1`/`2`/`3`) and push them (`p`). `U` pushes every recipe to your xBloom
+  **app account** as `AUTO <name>` after a confirm gate (see the cloud section).
+  A recipe file whose header says `# GENERATED … DO NOT EDIT` is read-only here:
+  another tool rebuilds it, so change its source instead.
+- **First launch** — with no config file yet, the TUI offers to run `xbloom init`
+  (only on a real terminal; never in CI or a pipe). Answer *no* and it won't ask again.
 - **Brewing** tab — press **brew** (`b` / Enter) to load a recipe; a **confirm
   gate** appears (arrow to *Start*, Enter, or `y`) before anything launches, then a
   live water/coffee graph streams. `c` cancels.
@@ -301,7 +306,12 @@ xbloom cloud sync my-recipe.yaml     # create-or-update a tool-owned recipe (ide
 xbloom cloud list                    # list account recipes ('*' = tool-owned)
 xbloom cloud delete <tableId>        # only AUTO … recipes can be deleted
 xbloom cloud fetch <share-url>       # read a publicly shared recipe (no auth)
+xbloom cloud logout                  # forget the login (deletes the cached token)
 ```
+
+In the TUI, `U` does the same as `sync` for every recipe in the list. Its confirm
+gate offers **Push** (add or update each `AUTO <name>`) or **Push + prune** (also
+delete the `AUTO …` recipes that are no longer in your list).
 
 > 🔒 **Safety: the tool only ever manages recipes it created.** Every recipe
 > pushed via `sync` is named **`AUTO <name>`**, and `sync`/`delete` will **only**

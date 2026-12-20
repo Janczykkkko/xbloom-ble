@@ -393,6 +393,24 @@ class XBloomCloud:
             json.dumps({"member_id": self.member_id, "token": self.token}),
         )
 
+    def logout(self) -> list[Path]:
+        """Forget the login: clear the in-memory token and delete the cached auth file.
+
+        Also deletes the pre-2.2 legacy cache, because :meth:`_load_cached_auth` still
+        reads it as a fallback — leaving it would log you straight back in. Returns the
+        files removed (empty if there was nothing cached). Local only: the xBloom cloud
+        has no known logout endpoint, so the server-side session simply expires.
+        """
+        self.token, self.member_id = "", 0
+        removed: list[Path] = []
+        for candidate in dict.fromkeys([Path(self.auth_path), LEGACY_AUTH_PATH]):
+            try:
+                candidate.unlink()
+            except FileNotFoundError:
+                continue
+            removed.append(candidate)
+        return removed
+
     # -- base form ----------------------------------------------------------
     def _base_form(self) -> dict[str, Any]:
         """Common auth/envelope fields on every authenticated request."""

@@ -19,7 +19,7 @@ from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import DataTable, Input, RichLog, Static, TabbedContent, TabPane
 from textual_plotext import PlotextPlot
 
-from .confirm import ConfirmBrewScreen
+from .confirm import ConfirmBrewScreen, ConfirmCloudPushScreen
 from .controller import MachineController
 from .editor import EditorScreen
 from .help import HelpScreen
@@ -171,6 +171,8 @@ class RecipeDetail(VerticalScroll):
             t.append(f" · {r.kind}", style="dim")
         if r.dripper:
             t.append(f" · {r.dripper}", style="dim")
+        if entry.generated:
+            t.append("\ngenerated — read-only here", style="yellow")
         t.append("\n\n")
 
         def row(k, v):
@@ -260,6 +262,7 @@ class XBloomApp(App):
         Binding("2", "assign_b", "→B", show=False),
         Binding("3", "assign_c", "→C", show=False),
         Binding("p", "push_slots", "push", show=False),
+        Binding("U", "cloud_push", "cloud push", show=False),
         Binding("escape", "back", "back", show=False),
         Binding("j", "cursor_down", "down", show=False),
         Binding("k", "cursor_up", "up", show=False),
@@ -470,7 +473,8 @@ class XBloomApp(App):
             "recipes": [
                 ("enter", "brew ▶"), ("e", "edit"), ("n", "new"), ("C", "clone"),
                 ("1/2/3", "→ slot"),
-                ("p", "push slots"), ("/", "filter"), ("i", "import"), ("d", "delete"),
+                ("p", "push slots"), ("U", "cloud push"), ("/", "filter"), ("i", "import"),
+                ("d", "delete"),
                 conn_key, ("tab", "next tab"), ("h", "help"), ("q", "quit"),
             ],
             "brewing": [
@@ -604,9 +608,73 @@ class XBloomApp(App):
             self._log(f"import failed: {exc}", "red")
             self._notice(f"import failed: {exc}")
 
+    # ── cloud push (the app account) ───────────────────────────────
+    def action_cloud_push(self) -> None:
+        """Push every valid recipe to the xBloom app account — behind a confirm gate."""
+        if self._view != "recipes" or self._modal_open():
+            return
+        from ..cloud import MANAGED_PREFIX
+        recipes = [e.recipe for e in self._entries if e.ok]
+        if not recipes:
+            self._notice("no valid recipes to push")
+            return
+        self.push_screen(
+            ConfirmCloudPushScreen([r.name for r in recipes], MANAGED_PREFIX),
+            lambda mode: self._cloud_push_confirmed(mode, recipes),
+        )
+
+    def _cloud_push_confirmed(self, mode: str | None, recipes: list) -> None:
+        if mode not in ("push", "mirror", "own"):
+            self._log("cloud push cancelled", "yellow")
+            return
+        self.run_worker(self._cloud_push(recipes, prune=mode == "mirror", own=mode == "own"),
+                        name="cloud-push")
+
+    async def _cloud_push(self, recipes: list, *, prune: bool, own: bool = False) -> None:
+        """Sync each recipe as ``AUTO <name>`` (create or update), then optionally delete the
+        ``AUTO …`` recipes no longer in the list. With ``own`` each recipe goes under its own name
+        (no prefix), overwriting a same-named recipe — like ``xbloom cloud sync-all``; nothing is
+        deleted. Deletion only ever acts on the ``AUTO`` prefix (``prune_managed``)."""
+        try:
+            from ..cloud import XBloomCloud
+            client = XBloomCloud()
+            if not (client.token and client.member_id):
+                self._log("cloud push: not logged in", "red")
+                self._notice("not logged in — run `xbloom cloud login` (or `xbloom init`) first")
+                return
+            self._log(f"pushing {len(recipes)} recipe(s) to the xBloom account…", "cyan")
+            added = updated = 0
+            for r in recipes:
+                if own:
+                    _, act = await asyncio.to_thread(client.sync_recipe, r, prefix="")
+                else:
+                    _, act = await asyncio.to_thread(client.sync_recipe, r)
+                added += act == "added"
+                updated += act == "updated"
+            removed: list[str] = []
+            if prune:
+                removed = await asyncio.to_thread(client.prune_managed, [r.name for r in recipes])
+            msg = f"cloud push: {added} added, {updated} updated"
+            if prune:
+                msg += f", {len(removed)} removed"
+            self._log(f"✓ {msg}", "green")
+            self._notice(msg)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"cloud push failed: {exc}", "red")
+            self._notice(f"cloud push failed: {exc}")
+
     # ── editor (modal) ─────────────────────────────────────────────
     def action_edit(self) -> None:
         entry = self._current_entry()
+        if entry is not None and entry.generated:
+            # REFUSE rather than fork: a generator may rebuild the whole directory (some wipe
+            # it first), so a copy saved beside the file could vanish too. The file's own
+            # header says where the real source is — point there.
+            hint = " ".join(h for h in entry.generated if "DO NOT EDIT" not in h.upper())
+            self._log(f"refused to edit {entry.name}: generated file", "yellow")
+            self._notice(f"“{entry.name}” is a GENERATED file — edits would be overwritten. "
+                         + (hint or "Change its source instead."))
+            return
         recipe = entry.recipe if entry and entry.ok else None
         path = entry.path if entry else None
         self._log(f"editing {recipe.name if recipe else '(new)'}")

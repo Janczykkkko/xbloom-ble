@@ -299,6 +299,13 @@ def _cmd_cloud(args) -> int:
             print(f"Logged in (member id={resp.get('member', {}).get('tableId')}). Auth cached.")
             return 0
 
+        if action == "logout":
+            removed = client.logout()
+            for path in removed:
+                print(f"Removed cached token {path}")
+            print("Logged out." if removed else "Not logged in — no cached token to remove.")
+            return 0
+
         if action == "list":
             recipes = client.list_recipes(adapted_model=0).get("list", [])
             print(f"{len(recipes)} recipe(s) ('*' = tool-owned {MANAGED_PREFIX!r}):")
@@ -548,7 +555,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s_tui = sub.add_parser("tui", help="launch the interactive terminal UI (default)")
     s_tui.add_argument("--recipes", metavar="DIR",
-                       help="recipe directory (default ~/.xbloom/recipes)")
+                       help="recipe directory (default: the per-user data folder's recipes/; "
+                            "`xbloom config show` names it)")
     s_tui.add_argument("--address", help="machine BLE address (or set XBLOOM_ADDRESS)")
     s_tui.add_argument("--demo", action="store_true",
                        help="run against a simulated machine (no hardware needed)")
@@ -634,6 +642,8 @@ def build_parser() -> argparse.ArgumentParser:
     c_login = cloud_sub.add_parser("login", help="log in and cache the token")
     c_login.add_argument("--email", help="account email (or $XBLOOM_EMAIL)")
     c_login.add_argument("--password", help="account password (or $XBLOOM_PASSWORD)")
+
+    cloud_sub.add_parser("logout", help="forget the login (delete the cached token)")
 
     c_sync = cloud_sub.add_parser(
         "sync", help="create-or-update a tool-owned 'AUTO …' recipe (idempotent, safe)"

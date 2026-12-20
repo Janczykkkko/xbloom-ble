@@ -122,3 +122,95 @@ class ConfirmBrewScreen(ModalScreen[str]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class ConfirmCloudPushScreen(ModalScreen[str]):
+    """Gate before writing to the xBloom app account.
+
+    Dismisses ``"push"`` (add or update each recipe as ``AUTO <name>``), ``"mirror"``
+    (push, then DELETE every other ``AUTO …`` recipe in the account), ``"own"`` (add or
+    update each recipe under its OWN name — like ``xbloom cloud sync-all`` — overwriting a
+    same-named recipe in the account), or ``None``. Nothing outside the pushed names is
+    changed, and only ``AUTO …`` recipes are ever deleted. Cancel has the default focus, so a
+    stray Enter never writes.
+    """
+
+    DEFAULT_CSS = """
+    ConfirmCloudPushScreen { align: center middle; }
+    ConfirmCloudPushScreen > #dialog {
+        width: 72; height: auto; max-height: 90%; padding: 1 2;
+        background: $panel; border: heavy $warning;
+    }
+    ConfirmCloudPushScreen #cp-title { text-style: bold; color: $warning; }
+    ConfirmCloudPushScreen #cp-detail { margin: 1 0; }
+    ConfirmCloudPushScreen #cp-buttons { height: auto; align-horizontal: center; }
+    ConfirmCloudPushScreen Button { margin: 0 1; }
+    """
+
+    BINDINGS = [
+        Binding("left,up", "nav_prev", show=False),
+        Binding("right,down", "nav_next", show=False),
+        Binding("p,y", "push", "push", show=True),
+        Binding("m", "mirror", "push + prune", show=True),
+        Binding("o", "own", "own names", show=True),
+        Binding("n,escape", "cancel", "cancel", show=True),
+    ]
+
+    def __init__(self, names: list[str], prefix: str) -> None:
+        super().__init__()
+        self._names = names
+        self._prefix = prefix
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static("☁ Push recipes to your xBloom app account?", id="cp-title")
+            yield Static(self._detail(), id="cp-detail")
+            with Horizontal(id="cp-buttons"):
+                yield Button("Cancel", variant="default", id="cancel")
+                yield Button("Push", variant="primary", id="push")
+                yield Button("Push + prune", variant="warning", id="mirror")
+                yield Button("Own names", variant="warning", id="own")
+
+    def _detail(self) -> Text:
+        t = Text()
+        t.append(f"{len(self._names)} recipe(s) will be added or updated as ", style="dim")
+        t.append(f"'{self._prefix}<name>'", style="bold white")
+        t.append(":\n", style="dim")
+        shown = self._names[:12]
+        for n in shown:
+            t.append(f"  {self._prefix}{n}\n", style="cyan")
+        if len(self._names) > len(shown):
+            t.append(f"  … and {len(self._names) - len(shown)} more\n", style="dim")
+        t.append("\nPush + prune", style="bold white")
+        t.append(f" also DELETES every other '{self._prefix}…' recipe in the account. ",
+                 style="dim")
+        t.append("Your own recipes (any other name) are never changed.", style="dim")
+        t.append("\nOwn names", style="bold white")
+        t.append(" pushes each recipe under its own name instead (no prefix), OVERWRITING a "
+                 "recipe of the same name in the account; it deletes nothing.", style="dim")
+        t.append("\nUses the unofficial xBloom cloud API.", style="dim italic")
+        return t
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None if event.button.id == "cancel" else event.button.id)
+
+    def action_nav_prev(self) -> None:
+        self.focus_previous()
+
+    def action_nav_next(self) -> None:
+        self.focus_next()
+
+    def action_push(self) -> None:
+        self.dismiss("push")
+
+    def action_mirror(self) -> None:
+        self.dismiss("mirror")
+
+    def action_own(self) -> None:
+        self.dismiss("own")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)

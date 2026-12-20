@@ -5,6 +5,38 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
+
+def _interactive() -> bool:
+    """True only on a real terminal (both ends) outside CI — never prompt otherwise."""
+    return sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("CI")
+
+
+def offer_init(address: str | None = None) -> bool:
+    """On the first launch (no config file yet), offer to run ``xbloom init``.
+
+    Asked once: answering *no* saves the defaults, so later launches don't ask again
+    (``xbloom init`` stays available any time). Without a TTY it does nothing at all.
+    Returns True if the setup wizard ran.
+    """
+    from .. import config as cfgmod
+    from .. import paths
+
+    if cfgmod.exists() or not _interactive():
+        return False
+    ans = input("No xbloom config yet. Run first-time setup (`xbloom init`) now? [Y/n]: ")
+    if ans.strip().lower() in ("n", "no"):
+        cfgmod.save(cfgmod.Config())
+        print(f"Skipped — defaults saved to {paths.config_file()}. Run `xbloom init` any time.")
+        return False
+    import argparse
+
+    from ..cli import _cmd_init
+    _cmd_init(argparse.Namespace(address=address, email=None, no_scan=False, no_cloud=False))
+    return True
+
 
 def run_tui(
     *,
@@ -43,6 +75,8 @@ def run_tui(
     from .slots import SlotStore
     from .store import RecipeStore
 
+    if not demo:          # the simulator needs no setup
+        offer_init(address)
     cfg = cfgmod.load()
     if recipes_dir:
         store = RecipeStore(recipes_dir)

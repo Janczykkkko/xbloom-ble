@@ -395,9 +395,9 @@ class EditorView(VerticalScroll):
         """Validate + persist. Returns True if saved (no-op if the recipe is invalid)."""
         try:
             recipe = self._build()
+            self.store.save(recipe, self._path)   # may refuse a GENERATED file
         except RecipeError:
             return False
-        self.store.save(recipe, self._path)
         self.on_done(True)
         return True
 
