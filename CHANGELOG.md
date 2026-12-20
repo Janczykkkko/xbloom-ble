@@ -8,6 +8,24 @@ Conventional-Commit history — new versions are inserted below.
 
 <!-- version list -->
 
+## v2.4.0 (2026-12-20)
+
+### Continuous Integration
+
+- Run the PR-title check on pull_request ([#23](https://github.com/Janczykkkko/xbloom-ble/pull/23),
+  [`6cfe6cb`](https://github.com/Janczykkkko/xbloom-ble/commit/6cfe6cb8da37f3cb23a837216e67db7de2dc0a33))
+
+- Skip the coverage comment on fork PRs so the floor still runs
+  ([#21](https://github.com/Janczykkkko/xbloom-ble/pull/21),
+  [`cfa29da`](https://github.com/Janczykkkko/xbloom-ble/commit/cfa29daa771fdd147de78c1844d2251ca81ea583))
+
+### Features
+
+- **tui**: Push recipes to the xBloom app account from the TUI
+  ([#22](https://github.com/Janczykkkko/xbloom-ble/pull/22),
+  [`2345f40`](https://github.com/Janczykkkko/xbloom-ble/commit/2345f40cee8451fa8dab164cfc70b0278d5c13a5))
+
+
 ## v2.3.0 (2026-07-11)
 
 ### Features
