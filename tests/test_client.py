@@ -220,7 +220,7 @@ def _status_frame(state: int) -> str:
 
 
 AUTO_AT_REST = _status_frame(0x41)    # Auto-mode selector parks the machine here
-PROGRESS_39 = "5802073900100000" + "00c10000000000" + "0000"   # live brew-progress frame
+SAVE = {"busy_window": 0.2, "settle": 0}   # a look that does not wait for a slow machine
 
 
 def _slot_fake(on_status_query: list[str]) -> FakeBleak:
@@ -230,45 +230,108 @@ def _slot_fake(on_status_query: list[str]) -> FakeBleak:
     return fake
 
 
+def _assert_nothing_written(fake: FakeBleak) -> None:
+    cmds = _cmds(fake)
+    assert 0xF7 not in cmds, f"a PRO/AUTO mode frame was sent to a machine not at rest: {cmds}"
+    assert 0xF6 not in cmds, f"a slot frame was sent to a machine not at rest: {cmds}"
+
+
 @pytest.mark.parametrize(
     "frames",
-    [[_status_frame(0x3B)], [_status_frame(0x1F)], [_status_frame(0x1E)],
-     [_status_frame(0x22)], [PROGRESS_39],
-     [WATER35, _status_frame(0x3B)], [_status_frame(0x1D), _status_frame(0x1F)]],
-    ids=["brewing", "armed", "awaiting_confirm", "starting", "progress_frame",
-         "scale_then_brewing", "loading_then_armed"],
+    [[_status_frame(0x3B)],
+     [_status_frame(0x3A)],
+     [_status_frame(0x1D)],
+     [IDLE, _status_frame(0x3B)]],
+    ids=["brewing", "unlisted_brew_state_0x3a", "loading_alone_is_not_rest",
+         "the_last_status_wins_over_an_earlier_idle"],
 )
-def test_save_slots_refuses_while_the_machine_is_busy(frames):
+def test_save_slots_refuses_unless_the_last_status_is_at_rest(frames):
     fake = _slot_fake(frames)
     c = _client(fake)
     with pytest.raises(MachineBusy):
-        run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2))
-    cmds = _cmds(fake)
-    assert 0xF7 not in cmds, f"PRO/AUTO mode frame was sent to a busy machine: {cmds}"
-    assert 0xF6 not in cmds, f"a slot frame was sent to a busy machine: {cmds}"
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    _assert_nothing_written(fake)
 
 
-@pytest.mark.parametrize(
-    "frames",
-    [[AUTO_AT_REST], [IDLE], [WATER35, COFFEE12, AUTO_AT_REST],
-     [_status_frame(0x1D), IDLE], [_status_frame(0x1D)]],
-    ids=["auto_mode_at_rest", "idle", "scale_stream_then_auto",
-         "transient_loading_at_connect_then_idle", "transient_loading_at_connect_alone"],
-)
-def test_save_slots_proceeds_when_the_machine_is_at_rest(frames):
-    fake = _slot_fake(frames)
+def test_save_slots_refuses_when_only_scale_frames_answer():
+    """No 0x57 status at all (scale frames do count as frames, but say nothing about state)."""
+    fake = _slot_fake([WATER35, COFFEE12, WATER35])
     c = _client(fake)
-    run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2))
+    with pytest.raises(MachineBusy, match="did not report its state") as exc:
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    assert exc.value.state is None and exc.value.frames == 3
+    _assert_nothing_written(fake)
+
+
+def test_save_slots_refusal_names_the_state_in_words():
+    fake = _slot_fake([_status_frame(0x24)])
+    c = _client(fake)
+    with pytest.raises(MachineBusy, match="lift the cup"):
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+
+
+def test_save_slots_at_rest_writes_and_returns_without_waiting_the_whole_window(caplog):
+    caplog.set_level("INFO", logger="xbloom_ble")
+    fake = _slot_fake([_status_frame(0x1D), AUTO_AT_REST])
+    c = _client(fake)
+    # A 60 s window: if the look waited it out, the 20 s cap would fail the test.
+    run(asyncio.wait_for(
+        c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=60, settle=0), timeout=20))
+    assert _cmds(fake).count(0xF6) == 3
+    assert "machine at rest (complete, 0x41; 2 frames heard) — writing slots" in caplog.text
+
+
+def test_save_slots_idle_also_counts_as_at_rest():
+    fake = _slot_fake([WATER35, IDLE])
+    c = _client(fake)
+    run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
     assert _cmds(fake).count(0xF6) == 3
 
 
 def test_save_slots_will_not_write_when_the_machine_says_nothing():
     fake = _slot_fake([])
     c = _client(fake)
-    with pytest.raises(XBloomError, match="no status") as exc:
-        run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2))
-    assert not isinstance(exc.value, MachineBusy)
-    assert 0xF6 not in _cmds(fake) and 0xF7 not in _cmds(fake)
+    with pytest.raises(MachineBusy, match="no status answer"):
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    _assert_nothing_written(fake)
+
+
+def test_save_slots_idle_not_confirmed_after_pro_refuses_and_restores_auto():
+    fake = _slot_fake([AUTO_AT_REST])
+    fake.script[0xF7] = []                       # the PRO switch is never answered
+    c = _client(fake)
+    c.ack_timeout = 0.2
+    with pytest.raises(MachineBusy, match="idle not confirmed"):
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    assert 0xF6 not in _cmds(fake)
+    assert _cmds(fake).count(0xF7) == 2          # PRO, then back to AUTO
+
+
+def test_save_slots_a_hung_save_puts_auto_mode_back():
+    fake = _slot_fake([AUTO_AT_REST])
+    fake._slot_writes = -100                     # the machine never reports 0x25 (stuck at RETRY)
+    c = _client(fake)
+    c.ack_timeout = 0.2
+    with pytest.raises(XBloomError, match="timed out"):
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    assert _cmds(fake).count(0xF6) == 3
+    assert _cmds(fake)[-1] == 0xF7 and _cmds(fake).count(0xF7) == 2   # PRO, then AUTO restored
+
+
+def test_save_slots_paces_the_status_query_half_a_second_after_a4():
+    stamps: list[tuple[int, float]] = []
+
+    class Timed(FakeBleak):
+        async def write_gatt_char(self, char, data, response=False):
+            stamps.append((bytes(data)[3], asyncio.get_running_loop().time()))
+            await super().write_gatt_char(char, data, response)
+
+    fake = Timed()
+    fake.script[0x56] = [AUTO_AT_REST]
+    c = _client(fake)
+    run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
+    t = dict(reversed(stamps))                   # first write of each command byte
+    assert t[0x56] - t[0xA4] >= 0.45, f"0x56 followed a4 too closely: {stamps}"
 
 
 class _LateStatusFake(FakeBleak):
@@ -326,7 +389,7 @@ def test_save_slots_hears_slots_saved_glued_behind_a_scale_frame():
     fake = _GluedSavedFake()
     fake.script[0x56] = [AUTO_AT_REST]
     c = _client(fake)
-    run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2, settle=0.0))
+    run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
     assert _cmds(fake).count(0xF6) == 3
 
 
@@ -335,7 +398,7 @@ def test_save_slots_a_brew_seen_after_pro_writes_no_slot_and_restores_auto():
     fake.script[0xF7] = [_status_frame(0x3B)]      # the PRO switch is answered by a brew state
     c = _client(fake)
     with pytest.raises(MachineBusy):
-        run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2))
+        run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
     assert 0xF6 not in _cmds(fake)
     assert _cmds(fake).count(0xF7) == 2            # PRO, then back to AUTO
 
@@ -343,7 +406,7 @@ def test_save_slots_a_brew_seen_after_pro_writes_no_slot_and_restores_auto():
 def test_save_slots_programs_three_and_never_brews():
     fake = _slot_fake([AUTO_AT_REST])
     c = _client(fake)
-    run(c.save_slots([RECIPE, RECIPE, RECIPE], busy_window=0.2))
+    run(c.save_slots([RECIPE, RECIPE, RECIPE], **SAVE))
     cmds = _cmds(fake)
     assert cmds.count(0xF6) == 3                     # three slot writes
     assert not ({0x42, 0x46, 0x47} & set(cmds))      # never a brew opcode

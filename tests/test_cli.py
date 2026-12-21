@@ -181,6 +181,25 @@ def test_save_slots_ble_error(monkeypatch, ble, recipe_file, capsys):
     assert rc == 3 and "RETRY" in capsys.readouterr().out
 
 
+def test_save_slots_connect_timeout_is_named_and_not_blamed_on_retry(
+        monkeypatch, ble, recipe_file, capsys):
+    class NoLink(FakeClient):
+        async def save_slots(self, recipes, **kw):
+            raise TimeoutError()                 # bleak's connect timeout: str() == ""
+    monkeypatch.setattr("xbloom_ble.client.XBloomClient", NoLink)
+    rc = cli.main(["save-slots", recipe_file, recipe_file, recipe_file,
+                   "--address", "AA:BB:CC:DD:EE:FF"])
+    out = capsys.readouterr().out
+    assert rc == 3 and "ERROR: TimeoutError" in out
+    assert "RETRY" not in out and "Could not connect" in out
+
+
+def test_save_slots_help_hides_the_busy_guard_flag(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["save-slots", "-h"])
+    assert "--busy-guard" not in capsys.readouterr().out
+
+
 def test_save_slots_busy_machine_exits_4_not_3(monkeypatch, ble, recipe_file, capsys):
     from xbloom_ble.client import MachineBusy
 

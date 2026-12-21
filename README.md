@@ -290,11 +290,14 @@ single slot leaves the machine showing **RETRY**.
 >
 > 🛑 **Never mid-brew.** Switching to Pro mode pulls the machine out of a brew. So
 > `save-slots` first listens to the machine's status (it sends only the session
-> start and a status query) and **refuses** if it sees a brew state (loading, armed,
-> awaiting confirm, starting, brewing, ready) or live brew-progress frames. It then
-> exits with code **4** (`MachineBusy` in the library) having written nothing; wait
-> until the machine is idle and run it again. Auto-mode at rest is not busy. If the
-> machine reports nothing at all, its state is unknown and nothing is written (exit 3).
+> start and a status query) and writes **only if it saw the machine at rest**: status
+> `0x41` (Auto mode) or `0x01` (idle). Any other state (loading, armed, awaiting
+> confirm, starting, brewing, coffee ready with the cup still on the scale, a hung
+> earlier save), a state it does not know, or **no status answer at all** is
+> **refused**: it exits with code **4** (`MachineBusy` in the library) having written
+> nothing, and the message says in words what to fix (for example "lift the cup" or
+> "refill the water"). Wake the machine, fix that, and run it again. If anything goes
+> wrong after the Pro-mode switch, it puts the machine back in Auto mode.
 
 ### Push recipes to your app account (cloud)
 
@@ -661,8 +664,9 @@ above):
   - **`0x57`** — a **status** frame; the byte right after `0xc1` is the machine
     *state* (table below).
   - **`0x15` / `0x4b`** — idle **heartbeats** (ignored).
-  - `0x49` carries a machine-info dump (serial + firmware string); `0x39` etc.
-    carry live brew progress (best-effort, not needed for load-only).
+  - `0x49` carries a machine-info dump (serial + firmware string); `0x39` is the
+    "add beans / confirm" countdown tick (counts down from 99 once a second after a
+    recipe is committed) — it is *not* a brew-progress frame.
 
 **State byte** (inside a `0x57` frame, right after `0xc1`):
 

@@ -177,7 +177,7 @@ async def _cmd_brew(args) -> int:
                 _record, duration=args.timeout, capture_aux=getattr(args, "debug", False)
             )
     except Exception as exc:  # noqa: BLE001 - surface any BLE error cleanly
-        print(f"ERROR: {exc}")
+        print(f"ERROR: {str(exc) or type(exc).__name__}")
         return 3
 
     # 4. Save telemetry log.
@@ -204,7 +204,8 @@ SLOTS_RECONNECT_WARNING = (
 )
 
 
-#: ``save-slots`` exit code: the machine is brewing / armed, so nothing was written.
+#: ``save-slots`` exit code: the machine is not at rest (brewing, armed, state unknown or no
+#: status answer), so nothing was written.
 EXIT_BUSY = 4
 
 
@@ -246,14 +247,20 @@ async def _cmd_save_slots(args) -> int:
         async with XBloomClient(address) as client:
             await client.save_slots(recipes, scale=scales)
     except MachineBusy as exc:
-        # Distinct exit code: the machine is brewing, nothing was sent, and an immediate
-        # retry is pointless. Callers must NOT retry blindly on 4.
+        # Distinct exit code: the machine is not at rest, nothing was written, and an immediate
+        # retry is pointless. The message names the state in words. Callers must NOT retry
+        # blindly on 4.
         print(f"BUSY: {exc}")
         return EXIT_BUSY
     except Exception as exc:  # noqa: BLE001 - surface any BLE error cleanly
-        print(f"ERROR: {exc}")
-        print("(If the machine shows RETRY: make sure nothing else holds its Bluetooth "
-              "so the machine has a single BLE link, then try again.)")
+        # bleak's connect timeout is a bare TimeoutError whose str() is empty.
+        print(f"ERROR: {str(exc) or type(exc).__name__}")
+        if isinstance(exc, TimeoutError):
+            print("(Could not connect: is the machine on, awake and in range, and is the "
+                  "phone app closed so nothing else holds its Bluetooth link?)")
+        else:
+            print("(If the machine shows RETRY: make sure nothing else holds its Bluetooth "
+                  "so the machine has a single BLE link, then try again.)")
         return 3
     print("✓ Presets stored to slots A/B/C. The machine did not brew.")
     print(SLOTS_RECONNECT_WARNING)
@@ -620,9 +627,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="comma list of slots whose stored preset disables the scale, "
                         "e.g. 'C' or 'A,C' (default: all on)")
     s_slot.add_argument("--busy-guard", action="store_true",
-                        help="accepted so a caller can fail closed against an older xbloom "
-                        "without the guard (it rejects the unknown flag). The guard is always "
-                        "on: a brewing machine is refused with exit code 4")
+                        help=argparse.SUPPRESS)  # internal: lets a caller fail closed against an
+    # older xbloom without the guard (it rejects the unknown flag). The guard is always on.
     s_slot.add_argument("--address", help="machine BLE address (or set XBLOOM_ADDRESS)")
     s_slot.add_argument("--scan-timeout", type=float, default=8.0,
                         help="scan seconds when no address given (default 8)")

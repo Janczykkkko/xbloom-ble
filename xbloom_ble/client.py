@@ -58,24 +58,30 @@ STATE_IDLE = 0x01
 STATE_SLOTS_SAVED = 0x25
 
 
-# States that mean the machine is in the middle of (or waiting on) a brew. A slot write
-# switches the machine to PRO mode, which yanks it out of any of these — so
-# :meth:`XBloomClient.save_slots` refuses to start while one is showing.
-BUSY_STATES = frozenset({
-    0x0C, 0x0F,        # refused (no water / no beans) — the machine WAITS on the human
-    0x10, 0x23, 0x3B,  # pouring / brewing
-    # NOT 0x1D ("loading"): the machine reports it transiently right after a connection opens
-    # (a4 → 0x1d → 0x01, measured when the slot protocol was decoded), so it showed up on an idle
-    # machine and refused every slot write. A recipe can only be received over the single BLE
-    # link — the one we hold — so a 0x1D seen here is our own connection settling; a real load
-    # ends in 0x1F (armed), which is refused below.
-    0x1E, 0x1F,        # awaiting confirm / armed (a human is about to press brew)
-    0x22,              # starting (grinding)
-    0x24,              # coffee ready, cup still on the scale
-    0x43,              # another slot batch is being stored right now
-})
-# Live brew-progress frames (TYPE byte). They are only streamed while a brew runs.
-BUSY_FRAME_TYPES = frozenset({0x39})
+# The ONLY 0x57 states in which :meth:`XBloomClient.save_slots` may write (an ALLOWLIST: any other
+# state, an unknown one, or no answer at all refuses). Measured on the k8s-0-2 capture of 1 Nov
+# 2026 and in the lifecycle notes: 0x41 = Auto-mode selector at rest, 0x01 = idle (Pro mode, or
+# the state a brew ends in). Switching to PRO mode mid-brew kicks the machine out of the brew,
+# so nothing outside this set is safe — including 0x1D, which is only the transient "loading"
+# right after connect (a4 -> 0x1d -> 0x01): the look keeps listening until a state at rest follows.
+AT_REST_STATES = frozenset({0x41, 0x01})
+
+# What a refused state means in words, so a caller can tell the person what to do. A state that
+# is not listed is reported by its number only — we do not guess a meaning for it.
+BUSY_ADVICE: dict[int, str] = {
+    0x0C: "no water in the tank - refill it, then try again",
+    0x0F: "no beans - the machine is waiting for beans; add them or cancel on the machine",
+    0x10: "a brew is running - wait for it to finish",
+    0x23: "a brew is running - wait for it to finish",
+    0x3B: "a brew is running - wait for it to finish",
+    0x22: "a brew is starting (grinding) - wait for it to finish",
+    0x1E: "a recipe is waiting for confirmation on the machine - confirm or cancel it there",
+    0x1F: "a recipe is loaded and armed - brew it or cancel it on the machine",
+    0x1D: "the machine is still loading - wait a moment and try again",
+    0x24: "coffee is ready but the cup is still on the scale - lift the cup",
+    0x43: "a previous slot save is hung (the machine shows RETRY) - "
+          "turn the machine off and on, then try again",
+}
 
 
 class XBloomError(RuntimeError):
@@ -83,27 +89,31 @@ class XBloomError(RuntimeError):
 
 
 class MachineBusy(XBloomError):
-    """The machine is brewing (or armed for a brew), so a slot write was REFUSED.
+    """The machine is not at rest, so a slot write was REFUSED.
 
-    Nothing that changes the machine (PRO mode, slot frames) was sent. Retrying at once is
-    pointless — wait until the machine is idle. ``state_name`` is what it reported.
+    Nothing that changes the machine (PRO mode, slot frames) was sent — or, if PRO mode had
+    already been sent, AUTO mode was put back. Retrying at once is pointless — fix what
+    ``advice`` says, then try again. ``state_name`` is what the machine reported (or
+    ``"no status answer"``), ``state`` its 0x57 state byte (``None`` if it said none),
+    ``advice`` a plain sentence about what to do.
     """
 
-    def __init__(self, state_name: str):
+    def __init__(self, state_name: str, state: int | None = None, frames: int = 0):
         self.state_name = state_name
+        self.state = state
+        self.frames = frames
+        if state is None:
+            self.advice = (
+                "the machine did not report its state, so it is not known to be at rest - "
+                "wake it (press its button), disconnect the phone app, then try again"
+            )
+        else:
+            self.advice = BUSY_ADVICE.get(
+                state, f"unrecognised state 0x{state:02x} - wait until the machine is idle"
+            )
         super().__init__(
-            f"the machine is busy ({state_name}) - slots NOT written. "
-            "Wait until it is idle, then try again."
+            f"the machine is busy ({state_name}): {self.advice} - slots NOT written."
         )
-
-
-def _busy_name(event: StatusEvent) -> str | None:
-    """Return a short name if ``event`` shows a brew in progress, else ``None``."""
-    if event.state is not None and event.state in BUSY_STATES:
-        return event.state_name
-    if event.state is None and len(event.raw) > 3 and event.raw[3] in BUSY_FRAME_TYPES:
-        return f"brew progress 0x{event.raw[3]:02x}"
-    return None
 
 
 async def scan(timeout: float = 8.0):
@@ -459,15 +469,18 @@ class XBloomClient:
         shows **RETRY**, so this always writes the full trio; there is no commit
         frame.
 
-        🛑 **Refuses while the machine is busy.** Before it changes anything it opens a
-        session (``a4``) and asks for status (``0x56``) — neither alters the machine — lets it
-        ``settle`` (as :meth:`load_recipe` does) and listens for ``busy_window`` seconds. A
-        machine woken from standby answers the handshake late: with no settle and a 3 s window
-        the look heard nothing and refused every write on an idle machine. If it sees a brew state (:data:`BUSY_STATES`) or
-        live brew-progress frames it raises :class:`MachineBusy` and sends NOTHING else
-        (no PRO mode, no slot frame): switching to PRO mid-brew kicks the machine out of the
-        brew. Auto-mode at rest (``0x41``) is *not* busy. If the machine says nothing at all
-        in the window, it raises a plain :class:`XBloomError` (state unknown → do not write).
+        🛑 **Writes only to a machine it has SEEN at rest.** Before it changes anything it opens
+        a session (``a4``) and asks for status (``0x56``) — neither alters the machine — lets
+        it ``settle`` (as :meth:`load_recipe` does) and listens for up to ``busy_window``
+        seconds, stopping as soon as the last status it heard is an at-rest state
+        (:data:`AT_REST_STATES`: ``0x41`` Auto mode, ``0x01`` idle). Anything else — a brew
+        state, a state it does not know, or no status answer at all (scale frames do not
+        count) — raises :class:`MachineBusy` and sends NOTHING else (no PRO mode, no slot
+        frame): switching to PRO mid-brew kicks the machine out of the brew. A machine woken
+        from standby answers the handshake late, hence the settle and the window.
+
+        If the machine does not confirm idle after the PRO switch, or anything fails after it,
+        AUTO mode is put back (best effort, logged) before the error propagates.
 
         ⚠️ These presets live **on the machine**. Opening the xBloom app and
         reassigning a slot will push the app's own choices over BLE and overwrite
@@ -484,10 +497,11 @@ class XBloomClient:
             recipe.validate()
             frames.append(build_save_slot(recipe.to_protocol_dict(), i, scale=scales[i]))
 
+        pro_sent = False  # True while the machine may be in PRO mode because of us
         await self._start_notify()
         try:
             # 0. LOOK before touching: open a session (a4) + ask for status (0x56), neither of
-            #    which changes the machine, and refuse if a brew is in flight.
+            #    which changes the machine, and refuse unless it reports an at-rest state.
             #    Paced exactly as load_recipe (the path that works on hardware): a4, 0.5 s, then
             #    0x56. Sent back-to-back, the machine answered nothing at all (2026-11-01: a
             #    10 s connection with zero ffe2 frames, while a load an hour earlier armed fine).
@@ -501,28 +515,20 @@ class XBloomClient:
             # Frames that arrive during the settle are kept (the queue is consuming), so the
             # look below still sees them.
             await asyncio.sleep(settle)
-            await self._refuse_if_busy(busy_window)
+            await self._refuse_unless_at_rest(busy_window)
 
             # 1. Force PRO mode. Slot writes are ONLY accepted in
             #    PRO mode: AUTO mode (the on-machine A/B/C selector) parks the machine in
             #    status 0x41 and rejects writes (RETRY); PRO mode drops it to 0x01 (idle),
             #    where saves land. Sending PRO is what makes the idle wait below reliable.
+            #    From here on the machine may be in PRO mode: ANY failure puts AUTO back.
             if ensure_pro:
                 log.info("→ set PRO mode (slot writes require it)")
                 await self._client.write_gatt_char(
                     CHAR_COMMAND, build_set_mode(pro=True), response=False
                 )
-            try:
+                pro_sent = True
                 await self._wait_idle_unless_busy(self.ack_timeout)
-            except MachineBusy:
-                # A brew appeared AFTER the first look. Write no slot; put the mode back.
-                if ensure_pro and end_in_auto:
-                    await self._client.write_gatt_char(
-                        CHAR_COMMAND, build_set_mode(pro=False), response=False
-                    )
-                raise
-            except XBloomError:
-                log.warning("machine idle not confirmed; proceeding (is it in AUTO mode?)")
             await asyncio.sleep(1.0)
 
             # 2. Write all three slot frames back-to-back (NO commit). The machine
@@ -541,20 +547,45 @@ class XBloomClient:
             #    ready to pick on the dial (that's how they're brewed).
             if end_in_auto:
                 log.info("→ back to AUTO mode (presets ready on the dial)")
+                pro_sent = False
                 await self._client.write_gatt_char(
                     CHAR_COMMAND, build_set_mode(pro=False), response=False
                 )
                 await asyncio.sleep(0.3)
+        except BaseException as exc:
+            if pro_sent and end_in_auto:
+                log.warning(
+                    "slot save failed after PRO mode was set (%s) — putting the machine "
+                    "back to AUTO", str(exc) or type(exc).__name__,
+                )
+                try:
+                    await self._client.write_gatt_char(
+                        CHAR_COMMAND, build_set_mode(pro=False), response=False
+                    )
+                except Exception as restore_exc:  # noqa: BLE001 - best effort, never mask exc
+                    log.warning(
+                        "could not restore AUTO mode (%s) — the machine may still be in "
+                        "PRO mode; switch it back on the machine",
+                        str(restore_exc) or type(restore_exc).__name__,
+                    )
+            raise
         finally:
             await self._stop_notify()
 
-    async def _refuse_if_busy(self, window: float) -> None:
-        """Listen ``window`` s for status; raise :class:`MachineBusy` on a brew state, or
-        :class:`XBloomError` if the machine said nothing (state unknown)."""
+    async def _refuse_unless_at_rest(self, window: float) -> None:
+        """Listen up to ``window`` s; return only if the LAST status heard is at rest.
+
+        Returns as soon as an at-rest status (:data:`AT_REST_STATES`) has arrived and nothing
+        newer is already queued. Raises :class:`MachineBusy` for any other last status, an
+        unknown one, or none at all (scale and ack frames carry no state and do not count).
+        """
         loop = asyncio.get_event_loop()
         deadline = loop.time() + window
         frames = 0
+        last: StatusEvent | None = None
         while True:
+            if last is not None and last.state in AT_REST_STATES and self._notif_queue.empty():
+                break
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
@@ -563,33 +594,40 @@ class XBloomClient:
             except asyncio.TimeoutError:
                 break
             frames += 1
-            busy = _busy_name(event)
-            if busy is not None:
-                log.warning("machine busy (%s) — refusing to write slots", busy)
-                raise MachineBusy(busy)
-        if frames == 0:
-            raise XBloomError(
-                "the machine reported no status, so its state is unknown - slots NOT written"
+            if event.state is not None and not event.is_heartbeat:
+                last = event
+        if last is None or last.state not in AT_REST_STATES:
+            name = "no status answer" if last is None else last.state_name
+            state = None if last is None else last.state
+            log.warning(
+                "machine not at rest (%s, %d frames heard) — refusing to write slots",
+                name, frames,
             )
+            raise MachineBusy(name, state, frames)
+        log.info(
+            "machine at rest (%s, 0x%02x; %d frames heard) — writing slots",
+            last.state_name, last.state, frames,
+        )
 
     async def _wait_idle_unless_busy(self, timeout: float) -> None:
-        """Wait for idle (0x01); raise :class:`MachineBusy` if a brew state shows up
-        meanwhile, :class:`XBloomError` on timeout."""
+        """After the PRO switch, wait for idle (0x01). Raises :class:`MachineBusy` if any
+        other state shows up (0x41, Auto at rest, may still be echoed first and is skipped)
+        or if idle is not confirmed within ``timeout`` — never "proceeding" unconfirmed."""
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         while True:
             remaining = deadline - loop.time()
-            if remaining <= 0:
-                raise XBloomError(f"timed out waiting for idle after {timeout:.0f}s")
             try:
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
                 event = await asyncio.wait_for(self._notif_queue.get(), timeout=remaining)
             except asyncio.TimeoutError:
-                raise XBloomError(f"timed out waiting for idle after {timeout:.0f}s") from None
-            busy = _busy_name(event)
-            if busy is not None:
-                raise MachineBusy(busy)
+                raise MachineBusy("idle not confirmed after PRO mode", None) from None
+            if event.state is None or event.is_heartbeat or event.state == 0x41:
+                continue
             if event.state == STATE_IDLE:
                 return
+            raise MachineBusy(event.state_name, event.state)
 
     @staticmethod
     def _normalize_slots(
