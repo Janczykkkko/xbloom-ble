@@ -248,9 +248,17 @@ class Recipe:
             if not (40 <= float(t) <= 130):
                 errors.append(f"{label} {t}°C out of range (40–130°C)")
 
-        # need at least a bloom + a first pour
-        if len(self.pours) < 2:
-            errors.append("recipe needs at least a bloom pour and a first pour (≥2 pours)")
+        # At least one pour. A recipe with none has nothing to dispense.
+        #
+        # ⚠️ OBSERVED, NOT FIRM — and it used to demand ≥2 ("a bloom pour and a first pour"), which
+        # was an assumption about how people brew rather than a machine limit. It has no basis in
+        # the published spec or in any capture, unlike the 18 g dose cap and 1–80 grind range above.
+        # It rejected a legitimate single-pour recipe: pre-ground cocoa, which the maker says to
+        # brew as one pour at 85 °C through a cone filter. A bloom exists to let coffee degas CO2;
+        # cocoa has none to release, so splitting the pour to satisfy this check would have invented
+        # a brewing step the product's own instructions do not have.
+        if not self.pours:
+            errors.append("recipe needs at least one pour")
 
         total_ml = 0
         for i, p in enumerate(self.pours, start=1):

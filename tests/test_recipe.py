@@ -181,11 +181,18 @@ def test_flow_below_range_raises():
         ]))
 
 
-def test_single_pour_raises():
-    with pytest.raises(RecipeError, match="bloom"):
-        Recipe.from_dict(_with(pours=[
-            {"ml": 150, "temp_c": 90, "pattern": "spiral", "pause_s": 40, "rpm": 100, "flow_ml_s": 3.0},
-        ]))
+def test_single_pour_is_allowed():
+    """A one-pour recipe is valid. Validation used to demand two ("a bloom and a first pour"),
+    which was an assumption about brewing style rather than a machine limit — nothing in the
+    published spec or in any capture requires a bloom. It rejected real recipes: pre-ground cocoa
+    is brewed as a single pour, because there is no CO2 to degas.
+
+    A bloom is still the norm for coffee; it is simply not enforced.
+    """
+    r = Recipe.from_dict(_with(pours=[
+        {"ml": 150, "temp_c": 90, "pattern": "spiral", "pause_s": 40, "rpm": 100, "flow_ml_s": 3.0},
+    ]))
+    assert len(r.pours) == 1
 
 
 def test_missing_pours_raises():

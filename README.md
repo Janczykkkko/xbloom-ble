@@ -433,9 +433,15 @@ pours:
 Each pour may also carry a `label` (e.g. `Bloom`, `Pour 1`). All of these are
 optional; omit them and the recipe behaves exactly as before.
 
-Validation rejects: fewer than two pours (you need at least a bloom and a first
-pour), an unknown `pattern`/`agitation` combo, out-of-range values, and — if a
-`ratio` is given — a pour total that doesn't equal `dose_g * ratio`.
+Validation rejects: a recipe with no pours at all, an unknown `pattern`/`agitation`
+combo, out-of-range values, and — if a `ratio` is given — a pour total that doesn't
+equal `dose_g * ratio`.
+
+> **Single-pour recipes are allowed.** Until 2026-09-13 validation demanded at least
+> two pours "a bloom and a first pour". That was an assumption about brewing style,
+> not a machine limit — nothing in the published spec or in any capture requires a
+> bloom — and it rejected legitimate one-pour recipes such as pre-ground cocoa, which
+> is brewed as a single pour because there is no CO2 to degas.
 
 ---
 
