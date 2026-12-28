@@ -1,0 +1,12 @@
+# The workflows name each action by its full commit; Dependabot proposes the newer ones.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci          # the PR title must be a Conventional Commit; `ci` releases nothing
+    groups:
+      actions:
+        patterns: ["*"]
